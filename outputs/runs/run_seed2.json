@@ -1,0 +1,26 @@
+{
+ "seed": 2,
+ "best_epoch": 10,
+ "epochs_run": 18,
+ "minutes": 744.2,
+ "val_best": {
+  "recall": 0.7281553398058253,
+  "precision": 0.5976095617529881,
+  "f1": 0.656455142231947,
+  "score": 0.6976744186046522,
+  "loss": 0.06055023168582001
+ },
+ "test": {
+  "recall": 0.3626666666666667,
+  "precision": 0.2990325417766051,
+  "f1": 0.3277898288744271,
+  "score": 0.3478616738285256,
+  "counts": {
+   "TP": 680,
+   "FP": 1594,
+   "FN": 1195,
+   "TN": 47307
+  }
+ },
+ "checkpoint": "outputs/checkpoints/crnn_vgg16_seed2_best.pth"
+}
