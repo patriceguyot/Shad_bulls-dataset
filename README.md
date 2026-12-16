@@ -1,7 +1,7 @@
 # Shad_bulls-dataset
 
 This repository is associated with the submission of the article *Annotated audio recordings of shad spawning bulls in French rivers* to [Bioacoustic Data](https://www.nature.com/collections/igddbigeec), a collection of [Scientific Data](https://www.nature.com/sdata/).
-The code allows you to handle and visualize the associated data, and to train a model to automatically detect the bull events. It is organized in two parts:
+The code allows to handle and visualize the associated data, and to train a model to automatically detect the bull events. It is organized in two parts:
 
 1. [Visualisation and statistics](#1-visualisation-and-statistics) (folder `stats_visualisation/`): the code to build tables from the data, visualize them and produce some statistics on the number of bulls;
 2. [Automatic detection](#2-automatic-detection) (folder `detection/`): the code to train a model (CRNN with a VGG16 backbone) and test it to automatically detect the bull events.
