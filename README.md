@@ -1,13 +1,16 @@
 # Shad_bulls-dataset
 
 This repository is associated with the submission of the article *Annotated audio recordings of shad spawning bulls in French rivers* to [Bioacoustic Data](https://www.nature.com/collections/igddbigeec), a collection of [Scientific Data](https://www.nature.com/sdata/).
-The code allows you to handle and visualize the associated data, and to train a model to automatically detect the bull events.
+The code allows you to handle and visualize the associated data, and to train a model to automatically detect the bull events. It is organized in two parts:
 
-## Visualisation and statistics
+1. [Visualisation and statistics](#1-visualisation-and-statistics) (folder `stats_visualisation/`): the code to build tables from the data, visualize them and produce some statistics on the number of bulls;
+2. [Automatic detection](#2-automatic-detection) (folder `detection/`): the code to train a model (CRNN with a VGG16 backbone) and test it to automatically detect the bull events.
+
+## 1. Visualisation and statistics
 
 The code in `stats_visualisation/` allows you to visualize the data and to produce some statistics on the number of bulls.
 
-### Installation
+### 1.1 Installation
 
 ```
 pip install pandas numpy matplotlib seaborn "librosa>=0.10" jupyter
@@ -15,7 +18,7 @@ pip install pandas numpy matplotlib seaborn "librosa>=0.10" jupyter
 
 `openpyxl` is also needed (`pip install openpyxl`) only if you want to use the optional `recordings_summary.xlsx` file described below.
 
-### 1. Build the tables
+### 1.2 Build the tables
 
 `data_scrapper.py` goes through the data and builds two tables, `recordings_data.csv` and `bulls_data.csv`. The data folder must be organized as `<provider>/<river>/<year>/`, each recording being made of a `.wav` file and a `.txt` annotation file (one bull per line: start time, end time and an optional comment, separated by tabs) with the same name `YYYY_MM_DD-HH_MM_SS`.
 
@@ -43,7 +46,7 @@ The tables are saved in the `results/` folder, where the notebook reads them. If
 
 Lines that cannot be read in an annotation file, and files with an invalid name, are reported in the terminal and skipped.
 
-### 2. Visualize the data
+### 1.3 Visualize the data
 
 Open `visualisation.ipynb` with Jupyter:
 
@@ -61,7 +64,7 @@ The notebook plots:
 
 The path to the `results/` folder can be changed with the `RESULTS_DIR` variable at the top of the notebook.
 
-### Results
+### 1.4 Results
 
 The tables contain 92 recordings (343.2 hours of audio, recorded between 2009 and 2022) and 1,584 annotated bulls.
 
@@ -87,7 +90,7 @@ Most of the recordings start between 22:00 and 02:00 (79 out of 92). Mean number
 
 All the figures are produced by the notebook (`recordings_per_provider` and `bulls_per_year` are also available in `stats_visualisation/figures/`).
 
-## Automatic detection
+## 2. Automatic detection
 
 The notebook `detection/bull_detection_CRNN_VGG16_baseline.ipynb` is a complete example of how the dataset can be used to train and test a deep-learning detector of bull events. A copy of the notebook executed with `jupyter nbconvert`, with all its outputs, is given in `detection/bull_detection_CRNN_VGG16_baseline_nbconvert.ipynb`.
 
@@ -101,7 +104,7 @@ The notebook:
 
 All the settings (segment duration and step, spectrogram parameters, rivers of the validation and test subsets, learning rate, number of epochs, seeds...) are defined in the configuration cell at the top of the notebook, and each step is explained in the notebook.
 
-### Installation
+### 2.1 Installation
 
 The notebook was tested with Python 3.10, PyTorch 2.5.1, torchaudio 2.5.1 and torchvision 0.20.1 (CUDA 12.1):
 
@@ -112,7 +115,7 @@ pip install torchinfo pandas numpy matplotlib soundfile jupyter
 
 A GPU is strongly recommended.
 
-### Usage
+### 2.2 Usage
 
 1. Set `DATA_ROOT` in the configuration cell to the folder containing the data.
 2. Run the notebook. Each seed has its own cell, so a run can be repeated alone, and its results are written to disk as soon as it is finished.
@@ -143,7 +146,7 @@ model.load_state_dict(torch.load("outputs/models/<file>.pth", map_location="cpu"
 model.eval()   # input: mel-spectrograms [B, 1, 128, 646]; output: logits [B, 2]; class 1 = bull
 ```
 
-### Results
+### 2.3 Results
 
 Results of the three runs on the test subset (rivers never seen during training) and on the validation subset. The bull class is evaluated on 15 s segments; the *score* is the weighted harmonic mean of the precision and the recall (weights 0.2 and 0.8), used to select the best epoch and the best run.
 
@@ -155,11 +158,3 @@ Results of the three runs on the test subset (rivers never seen during training)
 | **Mean ± std** | | 0.721 ± 0.036 | 0.421 ± 0.051 | 0.480 ± 0.159 | 0.444 ± 0.101 | 0.429 ± 0.070 |
 
 The selected model is the run with the best validation score (seed 0); the test subset plays no role in this choice. The results vary noticeably from one seed to another, so they should be read as a baseline rather than as the best achievable performance. The complete outputs are in `detection/bull_detection_CRNN_VGG16_baseline_nbconvert.ipynb`.
-
-## Citation
-
-<!-- TODO: add the reference of the article once it is accepted -->
-
-## License
-
-<!-- TODO: add the license of the code -->
