@@ -1,185 +1,231 @@
-import os
-import pandas as pd
+"""Build two CSV tables from the corpus of annotated shad recordings.
+
+Expected folder layout::
+
+    <root>/<provider>/<river>/<year>/<recording>.txt    annotations (one bull per line)
+                                     <recording>.wav    audio (optional, gives the duration)
+
+Recordings are named ``YYYY_MM_DD-HH_MM_SS`` (e.g. ``2019_05_21-23_24_00.txt``).
+Each annotation line is ``start<TAB>end[<TAB>comment]``, with times in seconds
+(Audacity label format).
+
+Outputs, written in the output folder:
+
+* ``recordings_data.csv``: one row per recording.
+* ``bulls_data.csv``: one row per bull, linked to its recording by ``recording_id``.
+
+Optional: if ``recordings_summary.xlsx`` is in the corpus folder, the site, the recorder
+and the GPS coordinates it contains are added to ``recordings_data.csv``. Without this
+file (or if it cannot be read) the script works the same, without these columns.
+
+Usage::
+
+    python data_scrapper.py /path/to/shad_bulls -o results
+
+Requirements: pandas and librosa >= 0.10 (openpyxl is only needed to read the optional Excel file).
+"""
+
+import argparse
+import logging
 import re
-import yaml
-from mutagen.wave import WAVE
+from datetime import date
+from pathlib import Path
 
-verbose = True
+import librosa
+import pandas as pd
 
-AUDIO_FILES_PATH = "/Volumes/MRM_DATA/MRM/clean_corpus/shad_bulls"
+logger = logging.getLogger(__name__)
 
-def parse_txt_file(file_path):
-    """Extrait les segments depuis un fichier texte."""
-    data = []
-    with open(file_path, "r") as file:
-        for line in file:
-            parts = line.strip().split("\t")
-            if len(parts) > 1:
-                data.append(
-                    {
-                        "start time": round(float(parts[0]), 2),
-                        "end time": round(float(parts[1]), 2),
-                        "duration": round(float(parts[1]) - float(parts[0]), 2),
-                        "comment": parts[2] if len(parts) > 2 else None,
-                    }
-                )
-    return data
+DEFAULT_CORPUS_PATH = "/Volumes/MRM_DATA/MRM/clean_corpus/shad_bulls"
+DEFAULT_OUTPUT_DIR = "results"
 
+FILENAME_PATTERN = re.compile(r"(\d{4})_(\d{2})_(\d{2})-(\d{2})_(\d{2})_(\d{2})")
+# Optional Excel file at the root of the corpus. Its rows are matched with the recordings
+# through the provider, the river and the file name. Excel column -> column in the CSV.
+METADATA_FILE = "recordings_summary.xlsx"
+METADATA_COLUMNS = {
+    "Site": "site",
+    "Recorder": "recorder",
+    "Latitude (GPS)": "latitude",
+    "Longitude (GPS)": "longitude",
+}
 
-def extract_file_info(filename):
-    """Extrait la date et l'heure d'un fichier à partir de son nom."""
-    match = re.match(
-        r"(\d{4})_(\d{2})_(\d{2})-(\d{2})_(\d{2})_(\d{2})", filename.replace(".txt", "")
-    )
-    if match:
-        year, month, day, hour, minute, second = map(int, match.groups())
-        date_str = f"{year:04}-{month:02}-{day:02}"
-        if hour >= 24 or minute >= 60 or second >= 60:
-            return {
-                "date": date_str,
-                "heure": "unknown",
-                "timestamp": "invalid",
-            }
-        time_str = f"{hour:02}:{minute:02}:{second:02}"
-        try:
-            timestamp = pd.Timestamp(f"{date_str}T{time_str}")
-        except ValueError:
-            # Date impossible (mois 13, 30 février, etc.)
-            return {"date": date_str, "heure": time_str, "timestamp": "invalid"}
-        return {"date": date_str, "heure": time_str, "timestamp": timestamp}
-    print(f"Nom de fichier non conforme : {filename}")
-
-    return {"date": "invalide", "heure": "invalide", "timestamp": "invalide"}
+RECORDING_COLUMNS = ["id", "provider", "river", "year", "date", "time", "timestamp", "file", "duration"]
+BULL_COLUMNS = ["recording_id", "start time", "end time", "duration", "comment"]
 
 
-def get_audio_duration(input_file):
-    """Retourne la durée d'un fichier WAV en secondes."""
+def parse_file_name(filename):
+    """Return the date and start time of a recording given its file name.
+
+    Returns None if the name does not follow the pattern or if the date does not
+    exist. If only the time is impossible (e.g. 77_77_77), the recording is kept
+    with time="unknown".
+    """
+    match = FILENAME_PATTERN.match(Path(filename).stem)
+    if match is None:
+        return None
+    year, month, day, hour, minute, second = map(int, match.groups())
     try:
-        if os.path.isfile(input_file) and input_file.lower().endswith(".wav"):
-            return WAVE(input_file).info.length
-    except Exception as e:
-        print(f"Impossible de lire {input_file}: {e}")
-    return None
+        date(year, month, day)
+    except ValueError:
+        return None
+
+    date_str = f"{year:04}-{month:02}-{day:02}"
+    if hour >= 24 or minute >= 60 or second >= 60:
+        return {"date": date_str, "time": "unknown", "timestamp": None}
+    time_str = f"{hour:02}:{minute:02}:{second:02}"
+    return {"date": date_str, "time": time_str, "timestamp": pd.Timestamp(f"{date_str} {time_str}")}
 
 
-def collect_data(root_path):
-    """Parcourt les dossiers et collecte les métadonnées."""
-    recordings_data, bulls_data, invalid_files = [], [], []
-    for region in filter(
-        lambda d: os.path.isdir(os.path.join(root_path, d)), os.listdir(root_path)
-    ):
-        region_path = os.path.join(root_path, region)
-        for year in filter(
-            lambda d: os.path.isdir(os.path.join(region_path, d)),
-            os.listdir(region_path),
-        ):
-            year_path = os.path.join(region_path, year)
-            for river in filter(
-                lambda d: os.path.isdir(os.path.join(year_path, d)),
-                os.listdir(year_path),
-            ):
-                river_path = os.path.join(year_path, river)
-                for file in filter(
-                    lambda f: f.endswith(".txt") and not f.startswith("."),
-                    os.listdir(river_path),
-                ):
-                    file_info = extract_file_info(file)
-                    if file_info["date"] == "invalide":
-                        invalid_files.append(file)
-                        continue
+def read_bulls(txt_path):
+    """Read the bulls of an annotation file as a list of dictionaries.
 
-                    txt_path = os.path.join(river_path, file)
-                    audio_file = (
-                        os.path.join(river_path, file.replace(".txt", ".wav"))
-                        if os.path.exists(
-                            os.path.join(river_path, file.replace(".txt", ".wav"))
-                        )
-                        else None
-                    )
-                    audio_duration = (
-                        get_audio_duration(audio_file) if audio_file else None
-                    )
-
-                    try:
-                        segments = parse_txt_file(txt_path)
-                        recording_id = len(recordings_data) + 1
-                        recordings_data.append(
-                            {
-                                "id": recording_id,
-                                "provider": region,
-                                "site": river,
-                                "date": file_info["date"],
-                                "time": file_info["heure"],
-                                "timestamp": file_info["timestamp"],
-                                "file": file,
-                                "duration": audio_duration,
-                            }
-                        )
-                        for segment in segments:
-                            segment.update(
-                                {
-                                    "recording_id": recording_id,
-                                    "provider": region,
-                                    "site": river,
-                                    "date": file_info["date"],
-                                    "time": file_info["heure"],
-                                    "timestamp": file_info["timestamp"],
-                                    "file": file,
-                                }
-                            )
-                            bulls_data.append(segment)
-                    except Exception as e:
-                        print(f"Erreur lors de l'analyse de {txt_path}: {e}")
-
-    if invalid_files:
-        print(f"Fichiers invalides : {invalid_files}")
-    if verbose:
-        print("Number of recordings found: ", len(recordings_data))
-
-    recordings_df = pd.DataFrame(recordings_data)
-    bulls_df = pd.DataFrame(bulls_data)
-
-    if recordings_df.empty:
-        return recordings_df, bulls_df
-
-    # Ordre des providers : par ordre d'apparition (groupés, non alphabétique)
-    provider_order = {p: i for i, p in enumerate(recordings_df["provider"].unique())}
-    recordings_df["_provider_sort"] = recordings_df["provider"].map(provider_order)
-
-    # Tri par provider (groupé), puis site, puis date, puis heure
-    recordings_df = recordings_df.sort_values(
-        ["_provider_sort", "site", "date", "time", "file"], kind="stable"
-    ).drop(columns="_provider_sort")
-
-    # Réattribution des id pour qu'ils suivent le nouvel ordre,
-    # et mise à jour de recording_id dans bulls_df
-    id_map = {old: new for new, old in enumerate(recordings_df["id"], start=1)}
-    recordings_df["id"] = recordings_df["id"].map(id_map)
-    recordings_df = recordings_df.reset_index(drop=True)
-
-    if not bulls_df.empty:
-        bulls_df["recording_id"] = bulls_df["recording_id"].map(id_map)
-        bulls_df = bulls_df.sort_values(
-            ["recording_id", "start time"], kind="stable"
-        ).reset_index(drop=True)
-
-    return recordings_df, bulls_df
+    Empty lines and Audacity frequency lines (starting with a backslash) are
+    skipped. A malformed line is reported and skipped, not the whole file.
+    """
+    bulls = []
+    with open(txt_path, encoding="utf-8-sig", errors="replace") as file:
+        for line_number, line in enumerate(file, start=1):
+            line = line.strip()
+            if not line or line.startswith("\\"):
+                continue
+            parts = line.split("\t")
+            try:
+                start, end = float(parts[0]), float(parts[1])
+            except (ValueError, IndexError):
+                logger.warning("%s, line %d skipped: %r", txt_path.name, line_number, line)
+                continue
+            bulls.append(
+                {
+                    "start time": round(start, 2),
+                    "end time": round(end, 2),
+                    "duration": round(end - start, 2),
+                    "comment": parts[2] if len(parts) > 2 and parts[2] else None,
+                }
+            )
+    return bulls
 
 
-def main():
-    """Start of the script"""
-    root_path = AUDIO_FILES_PATH
-    recordings_df, bulls_df = collect_data(root_path)
-    recordings_df.to_csv("data_stats/recordings_data.csv", index=False)
-    bulls_df[
-        ["recording_id", "start time", "end time", "duration", "comment"]
-    ].to_csv("data_stats/bulls_data.csv", index=False)
-    print(
-        "Process finished. Results have been saved in the folder 'results'."
+def read_audio_duration(txt_path):
+    """Duration in seconds of the .wav file next to the annotation file, or None."""
+    wav_path = txt_path.with_suffix(".wav")
+    if not wav_path.is_file():
+        return None
+    try:
+        return librosa.get_duration(path=wav_path)  # reads the file header only
+    except Exception as error:  # corrupted or unsupported audio file
+        logger.warning("Cannot read %s: %s", wav_path.name, error)
+        return None
+
+
+def add_metadata(recordings, root):
+    """Add the columns of METADATA_COLUMNS from the optional Excel file, if available."""
+    metadata_path = root / METADATA_FILE
+    if not metadata_path.is_file():
+        logger.info("%s not found: site, recorder and GPS columns are not added.", METADATA_FILE)
+        return recordings
+
+    key_columns = ["Provider", "River", "File"]
+    try:
+        metadata = pd.read_excel(metadata_path)
+        missing = [c for c in key_columns + list(METADATA_COLUMNS) if c not in metadata.columns]
+        if missing:
+            raise ValueError(f"missing column(s): {missing}")
+    except Exception as error:  # unreadable file, openpyxl not installed, missing column...
+        logger.warning("%s could not be used (%s): the metadata columns are not added.", METADATA_FILE, error)
+        return recordings
+
+    metadata = metadata.rename(columns={"Provider": "provider", "River": "river", **METADATA_COLUMNS})
+    metadata["stem"] = metadata["File"].astype(str).map(lambda name: Path(name).stem)
+    metadata = metadata[["provider", "river", "stem", *METADATA_COLUMNS.values()]]
+    if metadata.duplicated(["provider", "river", "stem"]).any():
+        logger.warning("%s lists some recordings twice: only the first row is used.", METADATA_FILE)
+        metadata = metadata.drop_duplicates(["provider", "river", "stem"])
+
+    recordings = recordings.assign(stem=recordings["file"].map(lambda name: Path(name).stem))
+    merged = recordings.merge(metadata, on=["provider", "river", "stem"], how="left")
+    unmatched = merged[METADATA_COLUMNS.values()].isna().all(axis=1).sum()
+    if unmatched:
+        logger.warning("%d recording(s) not found in %s.", unmatched, METADATA_FILE)
+    return merged.drop(columns="stem")
+
+
+def collect_data(corpus_path):
+    """Go through the corpus and return the recordings and bulls tables."""
+    root = Path(corpus_path)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Corpus folder not found: {root}")
+
+    recordings, bulls = [], []
+    for txt_path in sorted(root.rglob("*.txt")):
+        relative = txt_path.relative_to(root)
+        if any(part.startswith(".") for part in relative.parts):  # hidden files (e.g. macOS "._")
+            continue
+        if len(relative.parts) != 4:  # not in provider/river/year/
+            logger.info("Ignored (not in provider/river/year folders): %s", relative)
+            continue
+
+        provider, river, year, file = relative.parts
+        file_info = parse_file_name(file)
+        if file_info is None:
+            logger.warning("Ignored (invalid file name or date): %s", relative)
+            continue
+        if year != file_info["date"][:4]:
+            logger.warning("%s: the year folder differs from the recording date", relative)
+
+        recording_number = len(recordings)  # temporary id, replaced after sorting
+        recordings.append(
+            {
+                "id": recording_number,
+                "provider": provider,
+                "river": river,
+                "year": int(year) if year.isdigit() else year,
+                **file_info,
+                "file": file,
+                "duration": read_audio_duration(txt_path),
+            }
+        )
+        bulls.extend({"recording_id": recording_number, **bull} for bull in read_bulls(txt_path))
+
+    if not recordings:
+        return pd.DataFrame(columns=RECORDING_COLUMNS), pd.DataFrame(columns=BULL_COLUMNS)
+
+    # Number the recordings in a fixed order, so that ids do not change between runs.
+    recordings = pd.DataFrame(recordings).sort_values(
+        ["provider", "river", "year", "date", "time", "file"], kind="stable"
     )
-    return recordings_df, bulls_df
+    new_ids = {old: new for new, old in enumerate(recordings["id"], start=1)}
+    recordings["id"] = recordings["id"].map(new_ids)
+
+    bulls = pd.DataFrame(bulls, columns=BULL_COLUMNS)
+    bulls["recording_id"] = bulls["recording_id"].map(new_ids)
+    bulls = bulls.sort_values(["recording_id", "start time"], kind="stable")
+
+    recordings = add_metadata(recordings[RECORDING_COLUMNS], root)
+    return recordings.reset_index(drop=True), bulls.reset_index(drop=True)
+
+
+def main(corpus_path=DEFAULT_CORPUS_PATH, output_dir=DEFAULT_OUTPUT_DIR):
+    recordings, bulls = collect_data(corpus_path)
+
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    recordings.to_csv(output / "recordings_data.csv", index=False)
+    bulls.to_csv(output / "bulls_data.csv", index=False)
+
+    print(f"{len(recordings)} recordings, {len(bulls)} bulls, "
+          f"{recordings['duration'].sum() / 3600:.1f} h of audio. Saved in '{output}'.")
+    print(f"Recordings without a readable .wav (duration unknown): {recordings['duration'].isna().sum()}")
+    print(f"Recordings with an unreadable start time: {(recordings['time'] == 'unknown').sum()}")
+    if "latitude" in recordings:
+        print(f"Recordings with GPS coordinates (from {METADATA_FILE}): {recordings['latitude'].notna().sum()}")
+    return recordings, bulls
 
 
 if __name__ == "__main__":
-    
-    main()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    parser = argparse.ArgumentParser(description="Build the recordings and bulls tables.")
+    parser.add_argument("corpus", nargs="?", default=DEFAULT_CORPUS_PATH, help="corpus folder")
+    parser.add_argument("-o", "--output-dir", default=DEFAULT_OUTPUT_DIR, help="output folder")
+    args = parser.parse_args()
+    main(args.corpus, args.output_dir)
